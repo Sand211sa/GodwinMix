@@ -28,6 +28,31 @@ fn six_sources() -> crate::config::Config {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_subscriber_during_the_build_keeps_a_live_mosaic() {
+    gst::init().unwrap();
+    let (mut mix, handle, commands, _bus) = Mixer::build(six_sources()).unwrap();
+    mix.start().unwrap();
+    let mv = mix.multiview_handle();
+    let thread = spawn(mix, commands, handle.clone());
+
+    let mut first = mv.subscribe(MultiviewRequest::configured());
+    // Arrives while the worker is building. It bumps the generation that
+    // `still_asked` used to compare with the one at job launch, so a build
+    // that is still what everybody wants must not be thrown away.
+    let mut second = mv.subscribe(MultiviewRequest { fps: 12, width: 512 });
+    assert!(a_frame(&mut first).await, "the mosaic produced no frame");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let status = handle.status().await.unwrap();
+    drop(first);
+    drop(second);
+    handle.send(Command::Shutdown).unwrap();
+    tokio::task::spawn_blocking(move || thread.join()).await.unwrap().unwrap();
+
+    assert!(!status.multiview.cells.is_empty(), "a second subscriber during the build left no cells");
+    assert!(status.multiview.cells.iter().any(|c| c.source.is_none()), "no programme return cell");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_take_behind_the_first_mosaic_demand_answers_at_once() {
     gst::init().unwrap();
     let (mut mix, handle, commands, _bus) = Mixer::build(six_sources()).unwrap();

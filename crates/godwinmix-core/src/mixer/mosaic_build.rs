@@ -43,9 +43,6 @@ pub(super) struct Mosaic {
     /// The shape being built, while a worker builds it. `Some` with no shape
     /// is a teardown on its own.
     out: Option<Option<MultiviewShape>>,
-    /// The demand generation when the job went out. Unchanged at its return
-    /// means nobody has come or gone since, and the build is what was asked.
-    asked_at: u64,
     /// Tests that drive a mixer with no loop run the job right here.
     #[cfg(test)]
     pub(super) inline: bool,
@@ -133,7 +130,6 @@ impl Mixer {
             return Ok(());
         }
         self.mosaic.out = Some(shape);
-        self.mosaic.asked_at = self.mv.generation();
         #[cfg(test)]
         if self.mosaic.inline {
             if let Some(old) = old {
@@ -220,9 +216,18 @@ impl Mixer {
             }
             Some(Ok(built)) if self.still_asked(&built) => return self.keep_mosaic(built),
             Some(Ok(built)) => {
-                // Built for nobody, or at a shape nobody wants now: down off
-                // the loop, ahead of the build that is wanted, if any.
-                debug!(?wanted, "a mosaic built for a demand that has moved on goes down off the loop");
+                // A build that lost the generation race is still a working
+                // mosaic. Keep it when it is the only one we have, so the UI
+                // has cells to attach while the wanted shape is rebuilt.
+                let built_shape = built.mv.shape();
+                if self.multiview.is_none() && wanted.is_some() {
+                    self.keep_mosaic(built)?;
+                    if self.mv.wanted().is_some_and(|shape| shape != built_shape) {
+                        self.send_mosaic_job(wanted)?;
+                    }
+                    return Ok(());
+                }
+                debug!(?wanted, ?built_shape, "a mosaic built for a demand that has moved on goes down off the loop");
                 self.mv.mark_built(None);
                 let inputs = self.thumbed(built.tiles.into_iter().map(|(i, _)| i).collect());
                 self.mosaic_job(Some(Retired { mv: built.mv, inputs }), wanted)?;
@@ -233,11 +238,11 @@ impl Mixer {
         Ok(())
     }
 
-    /// True when the mosaic back from the worker is still the one to have:
-    /// nobody has come or gone since it was asked for, or what is wanted now
-    /// is this shape anyway.
+    /// True when the built mosaic is at the shape the live subscriptions want.
+    /// Subscriber generations change whenever a client comes or goes; they
+    /// must not make a build that is still the right shape look stale.
     fn still_asked(&self, built: &Built) -> bool {
-        self.mv.generation() == self.mosaic.asked_at || self.mv.wanted() == Some(built.mv.shape())
+        self.mv.wanted() == Some(built.mv.shape())
     }
 
     /// Put a built mosaic in place: tiles for what changed while it was
