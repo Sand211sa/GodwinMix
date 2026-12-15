@@ -39,7 +39,7 @@ async fn a_second_subscriber_during_the_build_keeps_a_live_mosaic() {
     // Arrives while the worker is building. It bumps the generation that
     // `still_asked` used to compare with the one at job launch, so a build
     // that is still what everybody wants must not be thrown away.
-    let mut second = mv.subscribe(MultiviewRequest { fps: 12, width: 512 });
+    let second = mv.subscribe(MultiviewRequest { fps: 12, width: 512 });
     assert!(a_frame(&mut first).await, "the mosaic produced no frame");
     tokio::time::sleep(Duration::from_millis(500)).await;
     let status = handle.status().await.unwrap();
